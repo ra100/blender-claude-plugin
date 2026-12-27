@@ -1,0 +1,23 @@
+version: 2
+
+# The cooldown skips brand-new releases, since compromised versions are usually
+# found and pulled within days.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: pip
+    directory: /.github/security
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: docker
+    directory: /.github/security
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

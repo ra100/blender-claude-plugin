@@ -1,0 +1,149 @@
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Weekly, so new malware signatures and advisories are applied to old code.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+# Supply-chain rules for this file:
+# - Official sources only. Actions are pinned by commit SHA, binaries by SHA-256,
+#   Python packages by hash and the ClamAV image by digest.
+# - Jobs get a read-only token and no secrets.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  secrets:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # Scan the full history, not only the latest commit.
+          persist-credentials: false
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan git history
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner .'
+
+  malware:
+    name: Malware (ClamAV)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build scanner from the digest-pinned official image
+        run: docker build --tag clamav-scan - < .github/security/Dockerfile
+      - name: Update signatures
+        run: |
+          # The image ships with signatures, so a failed update is not fatal.
+          docker run --rm --volume clamav-db:/var/lib/clamav \
+            --entrypoint freshclam clamav-scan --stdout ||
+            echo "::warning::Signature update failed; using the signatures bundled in the image."
+      - name: Check that ClamAV detects the EICAR test file
+        run: |
+          mkdir "$RUNNER_TEMP/eicar"
+          # Split so that antivirus tools do not flag this workflow file.
+          printf '%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD' \
+            '-ANTIVIRUS-TEST-FILE!$H+H*' > "$RUNNER_TEMP/eicar/eicar.txt"
+          status=0
+          docker run --rm --network none \
+            --volume clamav-db:/var/lib/clamav:ro \
+            --volume "$RUNNER_TEMP/eicar:/scan:ro" \
+            --entrypoint clamscan clamav-scan --infected /scan || status=$?
+          if [ "$status" -ne 1 ]; then
+            echo "::error::Expected exit code 1 (virus found), got $status."
+            exit 1
+          fi
+      - name: Scan repository
+        run: |
+          docker run --rm --network none \
+            --volume clamav-db:/var/lib/clamav:ro \
+            --volume "$GITHUB_WORKSPACE:/scan:ro" \
+            --entrypoint clamscan clamav-scan \
+            --recursive --infected --alert-exceeds-max=yes /scan
+
+  content:
+    name: Skill content (hidden text, Bandit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13" # Same version as Blender 5.1.
+      - name: Check for hidden characters and extract Python snippets
+        run: python .github/security/check_content.py "$RUNNER_TEMP/snippets"
+      - name: Install Bandit
+        run: pip install --require-hashes --only-binary=':all:' -r .github/security/requirements.txt
+      - name: Scan Python snippets
+        # B108 is skipped because /tmp render paths are normal in Blender examples.
+        run: bandit --recursive --severity-level medium --skip B108 "$RUNNER_TEMP/snippets"
+
+  dependencies:
+    name: Known vulnerabilities (OSV-Scanner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install OSV-Scanner
+        env:
+          VERSION: 2.7.1
+          SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        run: |
+          binary="$RUNNER_TEMP/osv-scanner"
+          curl -fsSL --proto '=https' --retry 3 -o "$binary" \
+            "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64"
+          echo "$SHA256  $binary" | sha256sum --check --strict
+          chmod +x "$binary"
+      - name: Scan dependencies
+        run: '"$RUNNER_TEMP/osv-scanner" scan source --recursive .'
+
+  workflows:
+    name: Workflow hardening (zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install zizmor
+        run: pip install --require-hashes --only-binary=':all:' -r .github/security/requirements.txt
+      - name: Audit GitHub Actions configuration
+        env:
+          GH_TOKEN: ${{ github.token }} # Read-only; used to look up pinned actions.
+        run: zizmor --strict-collection .

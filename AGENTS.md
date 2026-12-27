@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## What This Is
 
-A skill plugin containing 8 expert skills for Blender 5.x Python scripting (targeting 5.0 and 5.1). This is a content-only repo — no build system, no tests, no code to run. All files are Markdown and JSON.
+A skill plugin containing 8 expert skills for Blender 5.x Python scripting (targeting 5.0 and 5.1). This is a content-only repo — no build system, no tests, no code to run. All plugin files are Markdown and JSON; the only exception is the security CI in `.github/`.
 
 ## Architecture
 
@@ -70,6 +70,14 @@ The `description` field drives skill activation. It must include concrete trigge
 - Reference tables must include the Python type string column — this is the primary lookup value.
 - Code examples should be complete and runnable (imports, object selection, mode switching).
 - Keep the MCP-first pattern: every SKILL.md must reference the official Blender MCP Server tool names (`execute_blender_code`, etc.) and link to `docs/blender-mcp-setup.md`.
+
+## Security CI
+
+`.github/workflows/security.yml` runs on every push, on pull requests and weekly. It scans for secrets (gitleaks), malware (ClamAV), known vulnerabilities (OSV-Scanner), hidden Unicode and unsafe Python snippets (`check_content.py` + Bandit), and insecure workflow configuration (zizmor).
+
+- Every ```` ```python ```` block must parse on its own, because unparseable snippets cannot be scanned and fail the build.
+- Use only official sources, pinned immutably: actions by commit SHA, binaries by SHA-256, Python packages by hash, images by digest.
+- Dependabot updates everything except the gitleaks and OSV-Scanner binaries. Update their `VERSION` and `SHA256` together, using the checksums file of the official release, and prefer releases older than 7 days.
 
 ## Git Conventions
 
